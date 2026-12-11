@@ -18,7 +18,7 @@ on:
         default: "20"
       plan:
         description: "shard plan file (shards.json = RMAX 64, shards_t256.json = RMAX 256)"
-        default: "shards.json"
+        default: "shards_t256.json"
   schedule:
     - cron: "0 */6 * * *"
 
@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v4
       - id: set
         run: |
-          PLAN="${{ inputs.plan }}"; PLAN="${PLAN:-shards.json}"
+          PLAN="${{ inputs.plan }}"; PLAN="${PLAN:-shards_t256.json}"
           MAXS="${{ inputs.max_shards }}"; MAXS="${MAXS:-20}"
           M=$(python3 shard_plan.py --matrix --shards "$PLAN" --state shards_state.json --max "$MAXS")
           C=$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1])["include"]))' "$M")
@@ -127,7 +127,7 @@ jobs:
 
       - name: merge-state
         run: |
-          PLAN="${{ inputs.plan }}"; PLAN="${PLAN:-shards.json}"
+          PLAN="${{ inputs.plan }}"; PLAN="${PLAN:-shards_t256.json}"
           python3 merge_found.py --dir hits --out merged_hits.txt --append-existing \
             --shards "$PLAN" --state-out shards_state.json
           echo "--- merged_hits.txt ---"; cat merged_hits.txt || true
