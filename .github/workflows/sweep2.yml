@@ -1,0 +1,138 @@
+name: seedscan-shards2
+
+# Sharded, resumable scan of the 2^32 seed space with the PROVEN O(1)
+# sweep_hash2 engine (correctness-patched Profanity offset-table, low-mem).
+# Public repo => GitHub-hosted 4-vCPU runners are free.
+# Each shard checkpoints after every chunk; the shard directory travels through
+# actions/cache so a later run (cron every 6h, or a manual dispatch) resumes
+# exactly where the previous one stopped. Any FOUND line is published to
+# hits/<id>/FOUND.txt immediately and merged into merged_hits.txt, which the
+# local puller routes to hit_dispatcher (on-chain TRC20 USDT+TRX payout to
+# TQighx85aAbL1kN31sKDzheB7eqSKzYkGL with a TronGrid txid).
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_shards:
+        description: "max shards to schedule this run"
+        default: "20"
+      plan:
+        description: "shard plan file (shards.json = RMAX 64, shards_t256.json = RMAX 256)"
+        default: "shards.json"
+  schedule:
+    - cron: "0 */6 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: seedscan-shards2
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+      count: ${{ steps.set.outputs.count }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: set
+        run: |
+          PLAN="${{ inputs.plan }}"; PLAN="${PLAN:-shards.json}"
+          MAXS="${{ inputs.max_shards }}"; MAXS="${MAXS:-20}"
+          M=$(python3 shard_plan.py --matrix --shards "$PLAN" --state shards_state.json --max "$MAXS")
+          C=$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1])["include"]))' "$M")
+          echo "matrix=$M" >> "$GITHUB_OUTPUT"
+          echo "count=$C" >> "$GITHUB_OUTPUT"
+          echo "shards scheduled: $C"
+
+  sweep:
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: build-engine
+        run: |
+          chmod +x build.sh
+          ./build.sh
+          FOUT=/tmp/selftest_FOUND.txt ./sweep_hash2 --selftest 2>&1 | tail -3
+          ./sweep_hash2 --verify 20000 sweep_cfg.txt 5000 2>&1 | tail -3
+
+      - name: restore-checkpoint
+        uses: actions/cache/restore@v4
+        with:
+          path: shards/${{ matrix.id }}
+          key: seedscan2-shard-${{ matrix.id }}-r${{ matrix.rmax }}-${{ github.run_number }}-${{ github.run_attempt }}
+          restore-keys: |
+            seedscan2-shard-${{ matrix.id }}-r${{ matrix.rmax }}-
+
+      - name: sweep-shard
+        run: |
+          python3 shard_run2.py --bin ./sweep_hash2 --cfg sweep_cfg.txt \
+            --dir shards/${{ matrix.id }} --shard-id ${{ matrix.id }} \
+            --start ${{ matrix.start }} --count ${{ matrix.count }} \
+            --rmax ${{ matrix.rmax }} --fmax ${{ matrix.fmax }} \
+            --threads "$(nproc)" --chunk 67108864 --deadline-sec 19200
+
+      - name: publish-found
+        if: always()
+        run: |
+          set -x
+          mkdir -p hits/${{ matrix.id }}
+          if [ -s shards/${{ matrix.id }}/FOUND.txt ]; then
+            cp shards/${{ matrix.id }}/FOUND.txt hits/${{ matrix.id }}/FOUND.txt
+          fi
+          cp shards/${{ matrix.id }}/status.json hits/${{ matrix.id }}/status.json 2>/dev/null || true
+          cat shards/${{ matrix.id }}/status.json 2>/dev/null || true
+          tail -n 5 shards/${{ matrix.id }}/FOUND.txt 2>/dev/null || true
+          git config user.name  "seedscan-bot"
+          git config user.email "seedscan-bot@users.noreply.github.com"
+          for i in 1 2 3 4 5; do
+            git fetch -q origin main || true
+            git checkout -q main || true
+            git pull -q --rebase origin main || true
+            git add hits || true
+            if git diff --cached --quiet; then echo "nothing to commit"; break; fi
+            git commit -q -m "shard ${{ matrix.id }} status" && \
+              git push -q origin HEAD:main && echo "pushed" && break
+            sleep 8
+          done
+
+      - name: save-checkpoint
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: shards/${{ matrix.id }}
+          key: seedscan2-shard-${{ matrix.id }}-r${{ matrix.rmax }}-${{ github.run_number }}-${{ github.run_attempt }}
+
+  merge:
+    needs: sweep
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: merge-state
+        run: |
+          PLAN="${{ inputs.plan }}"; PLAN="${PLAN:-shards.json}"
+          python3 merge_found.py --dir hits --out merged_hits.txt --append-existing \
+            --shards "$PLAN" --state-out shards_state.json
+          echo "--- merged_hits.txt ---"; cat merged_hits.txt || true
+
+      - name: commit-results
+        run: |
+          git config user.name  "seedscan-bot"
+          git config user.email "seedscan-bot@users.noreply.github.com"
+          git add merged_hits.txt shards_state.json
+          git diff --cached --quiet || git commit -m "shards2: merged hits + state $(date -u +%FT%TZ)"
+          git push
