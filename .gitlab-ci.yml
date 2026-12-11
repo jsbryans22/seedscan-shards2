@@ -1,0 +1,46 @@
+# GitLab.com translation of .github/workflows/sweep2.yml
+# Sharded, resumable 2^32 Profanity seed sweep with the validated O(1) sweep_hash2 engine.
+# Free shared runners (ubuntu, 4 vCPU each); 20 parallel shards => up to ~80 vCPU.
+# Each job checkpoints ckpt.seed into the cache, so a schedule/resume continues exactly.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_PIPELINE_SOURCE == "api"
+
+stages: [sweep]
+
+sweep:
+  stage: sweep
+  image: ubuntu:24.04
+  timeout: 5h
+  parallel:
+    matrix:
+      - SHARD_ID: ["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19"]
+  variables:
+    PLAN: "shards_t256.json"
+  cache:
+    key: "seedscan2-$SHARD_ID"
+    paths: ["shards/$SHARD_ID/"]
+  artifacts:
+    when: on_success
+    expire_in: 1 week
+    paths: ["shards/$SHARD_ID/FOUND.txt", "shards/$SHARD_ID/status.json", "shards/$SHARD_ID/run.log"]
+  before_script:
+    - apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential libsecp256k1-dev python3 >/dev/null
+  script:
+    - ./build.sh
+    - FOUT=/tmp/selftest_FOUND.txt ./sweep_hash2 --selftest 2>&1 | tail -3
+    - FOUT=/tmp/selftest_FOUND.txt ./sweep_hash2 --selftest 2>&1 | grep -q "=> PASS"
+    - ./sweep_hash2 --verify 20000 sweep_cfg.txt 5000 2>&1 | grep -q "bad=0 => PASS"
+    - |
+      eval "$(python3 - "$PLAN" "$SHARD_ID" <<'PY'
+      import json,sys
+      p=json.load(open(sys.argv[1])); i=int(sys.argv[2])
+      s=[x for x in p["shards"] if x["id"]==i][0]
+      print("export START=%s COUNT=%s RMAX=%s FMAX=%s" % (s["start"],s["count"],s["rmax"],s["fmax"]))
+      PY
+      )"
+    - echo "shard $SHARD_ID start=$START count=$COUNT rmax=$RMAX"
+    - python3 shard_run2.py --dir "shards/$SHARD_ID" --start "$START" --count "$COUNT" --rmax "$RMAX" --fmax "$FMAX" --threads "$(nproc)" --chunk $((1<<26)) --deadline-sec 16800 || true
+    - echo "--- FOUND ---"; cat "shards/$SHARD_ID/FOUND.txt" 2>/dev/null || true
