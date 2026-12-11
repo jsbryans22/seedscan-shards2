@@ -1,0 +1,13 @@
+name: ping
+on:
+  workflow_dispatch:
+    inputs:
+      n:
+        description: "how many jobs"
+        default: "1"
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "ping $(date -u +%FT%TZ) host=$(hostname) cpus=$(nproc)"
