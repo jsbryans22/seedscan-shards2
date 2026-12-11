@@ -61,10 +61,13 @@ jobs:
 
       - name: build-engine
         run: |
+          set -o pipefail
           chmod +x build.sh
           ./build.sh
           FOUT=/tmp/selftest_FOUND.txt ./sweep_hash2 --selftest 2>&1 | tail -3
+          FOUT=/tmp/selftest_FOUND.txt ./sweep_hash2 --selftest 2>&1 | grep -q "=> PASS"
           ./sweep_hash2 --verify 20000 sweep_cfg.txt 5000 2>&1 | tail -3
+          ./sweep_hash2 --verify 20000 sweep_cfg.txt 5000 2>&1 | grep -q "bad=0 => PASS"
 
       - name: restore-checkpoint
         uses: actions/cache/restore@v4
